@@ -109,14 +109,25 @@ router.post('/upload', auth_1.authMiddleware, upload.single('voiceSample'), asyn
                 (errStr.includes('payment_required') || errStr.includes('paid_plan_required'));
             if (fs_1.default.existsSync(req.file.path))
                 fs_1.default.unlinkSync(req.file.path);
-            if (isMissingPermissions) {
-                return res.status(401).json({
-                    error: "Your ElevenLabs API key is missing the 'voices_write' permission. In your ElevenLabs account (https://elevenlabs.io/app/settings/api-keys), please create a new key with 'Full Access' (or check voices_write, voices_read, and text_to_speech) and update ELEVENLABS_API_KEY in Backend/.env."
+            if (isMissingPermissions || isPaidPlanRequired) {
+                // ElevenLabs key cannot perform Instant Voice Cloning; fall back to local XTTS voice sample
+                await db.collection('users').updateOne({ id: user_id }, {
+                    $set: {
+                        custom_voice_id: `local_${user_id}`,
+                        voice_id: `local_${user_id}`,
+                        voice_provider: 'xtts_local',
+                        voice_configured: true,
+                        voice_sample_path: persistentSamplePath,
+                        voice_sample_name: req.file.originalname,
+                    }
                 });
-            }
-            if (isPaidPlanRequired) {
-                return res.status(402).json({
-                    error: 'Your ElevenLabs account does not include Instant Voice Cloning. An ElevenLabs Starter or Creator plan is required by ElevenLabs for custom voice cloning.'
+                return res.json({
+                    success: true,
+                    voice_id: `local_${user_id}`,
+                    voice_configured: true,
+                    voice_provider: 'xtts_local',
+                    sample_name: req.file.originalname,
+                    message: 'ElevenLabs plan does not support Instant Voice Cloning; saved voice sample locally for free XTTS cloning.'
                 });
             }
             throw elevenErr;
@@ -125,13 +136,14 @@ router.post('/upload', auth_1.authMiddleware, upload.single('voiceSample'), asyn
         if (fs_1.default.existsSync(req.file.path)) {
             fs_1.default.unlinkSync(req.file.path);
         }
-        // Store custom voice ID in User model
+        // Store custom voice ID in User model (also keep persistentSamplePath as local backup)
         await db.collection('users').updateOne({ id: user_id }, {
             $set: {
                 custom_voice_id: voiceId,
                 voice_id: voiceId,
                 voice_provider: 'elevenlabs',
                 voice_configured: true,
+                voice_sample_path: persistentSamplePath,
                 voice_sample_name: req.file.originalname,
             }
         });
@@ -194,11 +206,11 @@ router.post('/preview', auth_1.authMiddleware, async (req, res) => {
         }
         const voiceId = user.custom_voice_id;
         const previewText = `Hello, this is a sample preview of your cloned faculty voice for TeachAI lecture narration.`;
+        const previewFileName = `preview_${user_id}.mp3`;
+        const previewFilePath = path_1.default.join(PREVIEW_DIR, previewFileName);
+        const speakerPath = user.voice_sample_path;
         // ── Free XTTS preview path ───────────────────────────────────────────────
-        if (!process.env.ELEVENLABS_API_KEY) {
-            const previewFileName = `preview_${user_id}.mp3`;
-            const previewFilePath = path_1.default.join(PREVIEW_DIR, previewFileName);
-            const speakerPath = user.voice_sample_path;
+        if (!process.env.ELEVENLABS_API_KEY || user.voice_provider === 'xtts_local' || voiceId.startsWith('local_')) {
             await (0, freeTTS_1.synthesizeFreeTTS)(previewText, previewFilePath, speakerPath);
             return res.json({
                 success: true,
@@ -206,28 +218,35 @@ router.post('/preview', auth_1.authMiddleware, async (req, res) => {
                 provider: speakerPath ? 'xtts_cloned' : 'google_tts',
             });
         }
-        // ── ElevenLabs paid preview ──────────────────────────────────────────────
-        if (!process.env.ELEVENLABS_API_KEY) {
-            return res.status(500).json({ error: 'ELEVENLABS_API_KEY not configured.' });
+        // ── ElevenLabs paid preview (with free TTS fallback) ─────────────────────
+        try {
+            const client = new elevenlabs_1.ElevenLabsClient({ apiKey: process.env.ELEVENLABS_API_KEY });
+            const audioStream = await client.textToSpeech.convert(voiceId, {
+                output_format: 'mp3_44100_128',
+                text: previewText,
+                model_id: 'eleven_multilingual_v2',
+            });
+            const writeStream = fs_1.default.createWriteStream(previewFilePath);
+            audioStream.pipe(writeStream);
+            await new Promise((resolve, reject) => {
+                writeStream.on('finish', resolve);
+                writeStream.on('error', reject);
+            });
+            return res.json({
+                success: true,
+                preview_url: `/videos/previews/${previewFileName}?t=${Date.now()}`,
+                provider: 'elevenlabs',
+            });
         }
-        const client = new elevenlabs_1.ElevenLabsClient({ apiKey: process.env.ELEVENLABS_API_KEY });
-        const previewFileName = `preview_${user_id}.mp3`;
-        const previewFilePath = path_1.default.join(PREVIEW_DIR, previewFileName);
-        const audioStream = await client.textToSpeech.convert(voiceId, {
-            output_format: 'mp3_44100_128',
-            text: previewText,
-            model_id: 'eleven_monolingual_v1',
-        });
-        const writeStream = fs_1.default.createWriteStream(previewFilePath);
-        audioStream.pipe(writeStream);
-        await new Promise((resolve, reject) => {
-            writeStream.on('finish', resolve);
-            writeStream.on('error', reject);
-        });
-        res.json({
-            success: true,
-            preview_url: `/videos/previews/${previewFileName}?t=${Date.now()}`,
-        });
+        catch (elevenErr) {
+            console.warn('[Voice] ElevenLabs preview failed, falling back to free TTS:', elevenErr?.message || elevenErr);
+            await (0, freeTTS_1.synthesizeFreeTTS)(previewText, previewFilePath, speakerPath);
+            return res.json({
+                success: true,
+                preview_url: `/videos/previews/${previewFileName}?t=${Date.now()}`,
+                provider: speakerPath ? 'xtts_cloned' : 'google_tts',
+            });
+        }
     }
     catch (error) {
         console.error('Error generating voice preview:', error);

@@ -106,19 +106,165 @@ PEDAGOGICAL INSTRUCTIONS:
 };
 
 /**
- * Generate audio for a slide script using ElevenLabs with fallback to Google TTS.
+ * Escape HTML special characters and render **bold** markdown spans.
+ */
+const escapeHtml = (text: string): string =>
+  String(text ?? '')
+    .replace(/&/g, '&amp;')
+    .replace(/</g, '&lt;')
+    .replace(/>/g, '&gt;')
+    .replace(/"/g, '&quot;');
+
+const formatInlineHtml = (text: string): string =>
+  escapeHtml(text).replace(/\*\*(.+?)\*\*/g, '<strong style="color:#F8FAFC;font-weight:700;">$1</strong>');
+
+/**
+ * Render the body HTML for any of the 7 supported slide layouts.
+ */
+const renderSlideBodyHtml = (slide: any): string => {
+  const layout = slide.layout || '';
+  const diagram = slide.diagram || {};
+  const dType = diagram.type || '';
+
+  if (layout === 'process_flow' || dType === 'flowchart') {
+    const nodes = Array.isArray(diagram.nodes) ? diagram.nodes.slice(0, 5) : [];
+    if (nodes.length > 0) {
+      return `
+        <div class="flow-grid" style="grid-template-columns: repeat(${Math.min(4, nodes.length)}, 1fr);">
+          ${nodes.map((node: any, idx: number) => `
+            <div class="card flow-card">
+              <div class="step-pill">${escapeHtml(node.step || `0${idx + 1}`)}</div>
+              <div class="card-title">${escapeHtml(node.label || '')}</div>
+              ${node.description ? `<div class="card-desc">${escapeHtml(node.description)}</div>` : ''}
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+  }
+
+  if (layout === 'comparison' || dType === 'comparison') {
+    const leftItems = Array.isArray(diagram.leftItems) ? diagram.leftItems : [];
+    const rightItems = Array.isArray(diagram.rightItems) ? diagram.rightItems : [];
+    return `
+      <div class="two-col">
+        <div class="card card-indigo">
+          <div class="col-title indigo-text">${escapeHtml(diagram.leftTitle || 'Approach A')}</div>
+          <ul class="compact-list">
+            ${leftItems.map((item: string) => `<li>${formatInlineHtml(item)}</li>`).join('')}
+          </ul>
+        </div>
+        <div class="card card-teal">
+          <div class="col-title teal-text">${escapeHtml(diagram.rightTitle || 'Approach B')}</div>
+          <ul class="compact-list">
+            ${rightItems.map((item: string) => `<li>${formatInlineHtml(item)}</li>`).join('')}
+          </ul>
+        </div>
+      </div>
+    `;
+  }
+
+  if (layout === 'cards_grid' || dType === 'grid') {
+    const cards = Array.isArray(diagram.cards) ? diagram.cards.slice(0, 4) : [];
+    if (cards.length > 0) {
+      return `
+        <div class="two-col-grid">
+          ${cards.map((card: any) => `
+            <div class="card">
+              <div class="col-title indigo-text">${escapeHtml(card.title || '')}</div>
+              <ul class="compact-list">
+                ${(card.items || []).map((it: string) => `<li>${formatInlineHtml(it)}</li>`).join('')}
+              </ul>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+  }
+
+  if (layout === 'case_study' || dType === 'case_study') {
+    const outcomes = Array.isArray(diagram.outcomes) ? diagram.outcomes : [];
+    return `
+      <div class="two-col">
+        <div class="card card-amber">
+          <div class="col-title amber-text">${escapeHtml(diagram.challengeTitle || 'Challenge & Context')}</div>
+          <p class="body-para">${formatInlineHtml(diagram.challengeDesc || '')}</p>
+        </div>
+        <div class="card card-emerald">
+          <div class="col-title emerald-text">${escapeHtml(diagram.solutionTitle || 'Solution & Impact')}</div>
+          <p class="body-para">${formatInlineHtml(diagram.solutionDesc || '')}</p>
+          ${outcomes.length > 0 ? `
+            <ul class="compact-list emerald-list">
+              ${outcomes.map((o: string) => `<li>&#10003; ${formatInlineHtml(o)}</li>`).join('')}
+            </ul>
+          ` : ''}
+        </div>
+      </div>
+    `;
+  }
+
+  if (layout === 'discussion' || dType === 'discussion') {
+    const points = Array.isArray(diagram.discussionPoints) ? diagram.discussionPoints : (slide.bullets || []);
+    return `
+      <div class="stack">
+        <div class="card card-amber-soft">
+          <div class="step-pill amber-pill">Class Discussion</div>
+          <div class="question-text">${formatInlineHtml(diagram.question || slide.title || '')}</div>
+        </div>
+        ${points.length > 0 ? `
+          <div class="card">
+            <div class="col-title teal-text">Key Discussion Angles</div>
+            <ul class="compact-list">
+              ${points.map((p: string) => `<li>${formatInlineHtml(p)}</li>`).join('')}
+            </ul>
+          </div>
+        ` : ''}
+      </div>
+    `;
+  }
+
+  if (layout === 'summary' || dType === 'summary') {
+    const takeaways = Array.isArray(diagram.takeaways) ? diagram.takeaways : [];
+    if (takeaways.length > 0) {
+      return `
+        <div class="stack">
+          ${takeaways.map((t: any) => `
+            <div class="takeaway-row">
+              <div class="check-badge">&#10003;</div>
+              <div class="takeaway-text">
+                <strong>${escapeHtml(t.title || '')}:</strong> ${formatInlineHtml(t.desc || '')}
+              </div>
+            </div>
+          `).join('')}
+        </div>
+      `;
+    }
+  }
+
+  // Default: standard bullet list
+  const bullets = Array.isArray(slide.bullets) ? slide.bullets : [];
+  return `
+    <ul class="standard-list">
+      ${bullets.map((b: string) => `<li>${formatInlineHtml(b)}</li>`).join('')}
+    </ul>
+  `;
+};
+
+/**
+ * Generate audio for a slide script using ElevenLabs with fallback to free TTS (XTTS / Google TTS).
  */
 const synthesizeSlideAudio = async (
   elevenlabs: ElevenLabsClient,
   voiceId: string,
   script: string,
-  outputPath: string
+  outputPath: string,
+  speakerSamplePath?: string
 ): Promise<void> => {
   try {
     const audioStream = await elevenlabs.textToSpeech.convert(voiceId, {
       output_format: 'mp3_44100_128',
       text: script,
-      model_id: 'eleven_monolingual_v1',
+      model_id: 'eleven_multilingual_v2',
     });
 
     const writeStream = fs.createWriteStream(outputPath);
@@ -129,81 +275,8 @@ const synthesizeSlideAudio = async (
       writeStream.on('error', reject);
     });
   } catch (elevenErr: any) {
-    console.warn(`[VideoWorker] ElevenLabs TTS failed (Status ${elevenErr?.statusCode || 'ERR'}). Falling back to Google TTS:`, elevenErr?.message || elevenErr);
-
-    // Fallback to Free Google TTS
-    const googleTTS = require('google-tts-api');
-    const https = require('https');
-
-    // Split into chunks if script exceeds 190 characters
-    const chunks = [];
-    const sentences = script.match(/[^.!?]+[.!?]+|\S+/g) || [script];
-    let currentChunk = '';
-
-    for (const sent of sentences) {
-      if ((currentChunk + ' ' + sent).trim().length <= 190) {
-        currentChunk = (currentChunk + ' ' + sent).trim();
-      } else {
-        if (currentChunk) chunks.push(currentChunk);
-        currentChunk = sent.substring(0, 190);
-      }
-    }
-    if (currentChunk) chunks.push(currentChunk);
-
-    if (chunks.length === 1) {
-      const url = googleTTS.getAudioUrl(chunks[0], {
-        lang: 'en',
-        slow: false,
-        host: 'https://translate.google.com',
-      });
-      const file = fs.createWriteStream(outputPath);
-      await new Promise((resolve, reject) => {
-        https.get(url, (res: any) => {
-          res.pipe(file);
-          file.on('finish', () => { file.close(); resolve(true); });
-        }).on('error', (err: any) => {
-          if (fs.existsSync(outputPath)) fs.unlinkSync(outputPath);
-          reject(err);
-        });
-      });
-    } else {
-      // Multiple chunks: download and concatenate
-      const tempChunkFiles: string[] = [];
-      const dir = path.dirname(outputPath);
-      for (let cIdx = 0; cIdx < chunks.length; cIdx++) {
-        const cPath = path.join(dir, `chunk_${Date.now()}_${cIdx}.mp3`);
-        const url = googleTTS.getAudioUrl(chunks[cIdx], {
-          lang: 'en',
-          slow: false,
-          host: 'https://translate.google.com',
-        });
-        const file = fs.createWriteStream(cPath);
-        await new Promise((resolve, reject) => {
-          https.get(url, (res: any) => {
-            res.pipe(file);
-            file.on('finish', () => { file.close(); resolve(true); });
-          }).on('error', reject);
-        });
-        tempChunkFiles.push(cPath);
-      }
-
-      // Concat chunks
-      const chunkListPath = path.join(dir, `chunks_${Date.now()}.txt`);
-      fs.writeFileSync(chunkListPath, tempChunkFiles.map(f => `file '${f.replace(/\\/g, '/')}'`).join('\n'));
-      await new Promise<void>((resolve, reject) => {
-        ffmpeg()
-          .input(chunkListPath)
-          .inputOptions(['-f concat', '-safe 0'])
-          .outputOptions('-c copy')
-          .save(outputPath)
-          .on('end', () => resolve())
-          .on('error', reject);
-      });
-
-      // Clean temp chunks
-      for (const f of tempChunkFiles) { if (fs.existsSync(f)) fs.unlinkSync(f); }
-      if (fs.existsSync(chunkListPath)) fs.unlinkSync(chunkListPath);
-    }
+    console.warn(`[VideoWorker] ElevenLabs TTS failed (Status ${elevenErr?.statusCode || 'ERR'}). Falling back to Free TTS:`, elevenErr?.message || elevenErr);
+    await synthesizeFreeTTS(script, outputPath, speakerSamplePath);
   }
 };
 
@@ -287,9 +360,7 @@ export const generateVideoForTopic = async (topicId: string, userId: string) => 
       const page = await browser.newPage();
       await page.setViewport({ width: 1280, height: 720 });
 
-      const bulletsHtml = (slide.bullets || [])
-        .map((b: string) => `<li style="margin-bottom: 14px;">${b.replace(/\*\*/g, '')}</li>`)
-        .join('');
+      const slideBodyHtml = renderSlideBodyHtml(slide);
 
       const html = `
         <!DOCTYPE html>
@@ -300,7 +371,7 @@ export const generateVideoForTopic = async (topicId: string, userId: string) => 
               * { box-sizing: border-box; }
               body {
                 margin: 0;
-                padding: 60px 80px;
+                padding: 48px 72px 84px 72px;
                 font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, Helvetica, Arial, sans-serif;
                 background: linear-gradient(135deg, #0b0f19 0%, #151c2e 100%);
                 color: #FFFFFF;
@@ -318,51 +389,134 @@ export const generateVideoForTopic = async (topicId: string, userId: string) => 
                 left: 0;
               }
               .topic-badge {
-                font-size: 16px;
+                font-size: 15px;
                 font-weight: 600;
                 color: #818CF8;
                 text-transform: uppercase;
                 letter-spacing: 1px;
-                margin-bottom: 12px;
+                margin-bottom: 10px;
               }
               h1 {
-                font-size: 44px;
+                font-size: 38px;
                 font-weight: 700;
                 line-height: 1.2;
-                margin: 0 0 36px 0;
+                margin: 0 0 26px 0;
                 border-bottom: 2px solid #2d3748;
-                padding-bottom: 20px;
+                padding-bottom: 16px;
                 color: #F8FAFC;
               }
-              ul {
-                font-size: 26px;
-                line-height: 1.6;
+              .standard-list {
+                font-size: 24px;
+                line-height: 1.55;
                 color: #CBD5E1;
-                padding-left: 36px;
+                padding-left: 32px;
                 margin: 0;
               }
+              .standard-list li { margin-bottom: 14px; }
+              .flow-grid {
+                display: grid;
+                gap: 18px;
+                margin-top: 12px;
+              }
+              .two-col {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 24px;
+              }
+              .two-col-grid {
+                display: grid;
+                grid-template-columns: 1fr 1fr;
+                gap: 18px;
+              }
+              .stack {
+                display: flex;
+                flex-direction: column;
+                gap: 14px;
+              }
+              .card {
+                background: rgba(15, 23, 42, 0.85);
+                border: 1px solid rgba(99, 102, 241, 0.35);
+                border-radius: 14px;
+                padding: 20px 22px;
+              }
+              .flow-card { text-align: center; padding: 24px 18px; }
+              .card-indigo { border-color: rgba(99, 102, 241, 0.5); }
+              .card-teal { border-color: rgba(20, 184, 166, 0.5); }
+              .card-amber { border-color: rgba(245, 158, 11, 0.5); }
+              .card-amber-soft { border-color: rgba(245, 158, 11, 0.55); background: rgba(245, 158, 11, 0.1); }
+              .card-emerald { border-color: rgba(16, 185, 129, 0.5); }
+              .step-pill {
+                display: inline-block;
+                background: rgba(99, 102, 241, 0.25);
+                color: #A5B4FC;
+                font-size: 14px;
+                font-weight: 700;
+                padding: 4px 10px;
+                border-radius: 6px;
+                margin-bottom: 10px;
+              }
+              .amber-pill { background: rgba(245, 158, 11, 0.25); color: #FCD34D; }
+              .card-title { font-size: 20px; font-weight: 700; color: #F8FAFC; margin-bottom: 8px; }
+              .card-desc { font-size: 16px; line-height: 1.45; color: #94A3B8; }
+              .col-title { font-size: 20px; font-weight: 700; margin-bottom: 12px; }
+              .indigo-text { color: #A5B4FC; }
+              .teal-text { color: #5EEAD4; }
+              .amber-text { color: #FCD34D; }
+              .emerald-text { color: #6EE7B7; }
+              .compact-list {
+                margin: 0;
+                padding-left: 20px;
+                font-size: 18px;
+                line-height: 1.45;
+                color: #CBD5E1;
+              }
+              .compact-list li { margin-bottom: 8px; }
+              .emerald-list { list-style: none; padding-left: 0; color: #A7F3D0; margin-top: 10px; }
+              .body-para { font-size: 18px; line-height: 1.5; color: #CBD5E1; margin: 0 0 10px 0; }
+              .question-text { font-size: 22px; font-weight: 600; line-height: 1.4; color: #F8FAFC; }
+              .takeaway-row {
+                display: flex;
+                align-items: center;
+                gap: 16px;
+                background: rgba(15, 23, 42, 0.85);
+                border: 1px solid rgba(16, 185, 129, 0.35);
+                border-radius: 12px;
+                padding: 14px 20px;
+              }
+              .check-badge {
+                width: 30px;
+                height: 30px;
+                border-radius: 50%;
+                background: rgba(16, 185, 129, 0.2);
+                color: #34D399;
+                font-weight: 700;
+                font-size: 16px;
+                display: flex;
+                align-items: center;
+                justify-content: center;
+                flex-shrink: 0;
+              }
+              .takeaway-text { font-size: 18px; line-height: 1.4; color: #CBD5E1; }
               .footer {
                 position: absolute;
-                bottom: 36px;
-                left: 80px;
-                right: 80px;
+                bottom: 32px;
+                left: 72px;
+                right: 72px;
                 display: flex;
                 justify-content: space-between;
                 align-items: center;
                 color: #64748B;
                 font-size: 18px;
                 border-top: 1px solid #1E293B;
-                padding-top: 14px;
+                padding-top: 12px;
               }
             </style>
           </head>
           <body>
             <div class="accent-bar"></div>
-            <div class="topic-badge">${topicTitle.replace(/</g, '&lt;')}</div>
-            <h1>${(slide.title || 'Slide ' + (i + 1)).replace(/\*\*/g, '').replace(/</g, '&lt;')}</h1>
-            <ul>
-              ${bulletsHtml}
-            </ul>
+            <div class="topic-badge">${escapeHtml(topicTitle)}</div>
+            <h1>${escapeHtml((slide.title || 'Slide ' + (i + 1)).replace(/\*\*/g, ''))}</h1>
+            ${slideBodyHtml}
             <div class="footer">
               <span>TeachAI Academic Lecture</span>
               <span>Slide ${i + 1} of ${slides.length}</span>
@@ -375,13 +529,20 @@ export const generateVideoForTopic = async (topicId: string, userId: string) => 
       await page.screenshot({ path: slideImagePath });
       await page.close();
 
-      // B2. Synthesize audio — free priority chain: XTTS (cloned) → Google TTS
-      const speakerSamplePath = user?.voice_sample_path as string | undefined;
-      if (process.env.ELEVENLABS_API_KEY && elevenlabs) {
-        // ElevenLabs path (if API key is configured)
-        await synthesizeSlideAudio(elevenlabs, voiceIdToUse, script, slideAudioPath);
+      // B2. Synthesize audio — honor user's local XTTS profile or ElevenLabs with free TTS fallback
+      let speakerSamplePath = user?.voice_sample_path as string | undefined;
+      if (!speakerSamplePath || !fs.existsSync(speakerSamplePath)) {
+        const uploadsDir = path.join(__dirname, '../../../uploads/voices');
+        const mp3Fallback = path.join(uploadsDir, `faculty_${userId}.mp3`);
+        const wavFallback = path.join(uploadsDir, `faculty_${userId}.wav`);
+        if (fs.existsSync(mp3Fallback)) speakerSamplePath = mp3Fallback;
+        else if (fs.existsSync(wavFallback)) speakerSamplePath = wavFallback;
+      }
+
+      const useLocalVoice = user?.voice_provider === 'xtts_local' || voiceIdToUse.startsWith('local_');
+      if (!useLocalVoice && process.env.ELEVENLABS_API_KEY && elevenlabs) {
+        await synthesizeSlideAudio(elevenlabs, voiceIdToUse, script, slideAudioPath, speakerSamplePath);
       } else {
-        // Fully free path: XTTS server or Google TTS
         await synthesizeFreeTTS(script, slideAudioPath, speakerSamplePath);
       }
 
